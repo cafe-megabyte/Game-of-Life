@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f4f1">
+  <meta name="color-scheme" content="light dark">
+  <title>Game of Life</title>
+  <meta name="application-name" content="Game of Life">
+  <meta name="apple-mobile-web-app-title" content="Game of Life">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="icon" href="releases/__RELEASE__/favicon.ico" sizes="16x16 32x32 48x48 64x64 128x128 256x256">
+  <link rel="icon" type="image/png" sizes="16x16" href="releases/__RELEASE__/favicon-16.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="releases/__RELEASE__/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="48x48" href="releases/__RELEASE__/favicon-48.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="releases/__RELEASE__/apple-touch-icon-152.png">
+  <link rel="apple-touch-icon" sizes="167x167" href="releases/__RELEASE__/apple-touch-icon-167.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="releases/__RELEASE__/apple-touch-icon.png">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="stylesheet" href="releases/__RELEASE__/style.css">
+  <style>
+    html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f4f4f1;touch-action:none}
+    @media (prefers-color-scheme:dark){html,body{background:#101214}}
+    #app{position:fixed;inset:0}
+    #app[data-state="starting"]::after{content:"";position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px;
+      border-radius:50%;border:3px solid rgba(128,128,128,.3);border-top-color:rgba(128,128,128,.9);animation:spin 1s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    #app .startup-error{position:absolute;inset:auto 16px 50% 16px;text-align:center;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#c62828}
+  </style>
+</head>
+<body>
+  <main id="app" data-state="starting"></main>
+  <script type="module">
+    // The shell verifies the complete offline package through the controlling
+    // service worker, then imports THAT release's app (plan 5.3). New releases
+    // are swapped in only while the app is idle; otherwise the app shows a
+    // quiet "Update ready" button.
+    const DOCUMENT_RELEASE = '__RELEASE__';
+    const root = document.getElementById('app');
+    const base = new URL('./', location.href);
+    let registration, instance, activeRelease, activeController, verifiedAt = 0;
+    let running = false, requested = false, forceRequested = false, swapForced = false;
+    const launchFiles = [];
+
+    // ---- Files opened through the manifest's file_handlers (plan 9.2) ----
+    // They are kept as FileSystemHandles in IndexedDB so they survive the
+    // one-time cross-origin-isolation reload (plan 5.4).
+    function idb() {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open('gol-launch', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('handles');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    async function storeHandles(handles) {
+      const db = await idb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('handles', 'readwrite');
+        tx.objectStore('handles').put(handles, 'pending');
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    }
+    async function takeHandles() {
+      try {
+        const db = await idb();
+        const handles = await new Promise((resolve, reject) => {
+          const tx = db.transaction('handles', 'readwrite');
+          const store = tx.objectStore('handles');
+          const get = store.get('pending');
+          get.onsuccess = () => { store.delete('pending'); resolve(get.result ?? []); };
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+        return handles;
+      } catch { return []; }
+    }
+    let launchHandles = [];
+    const launchSeen = new Promise(resolve => {
+      if (!('launchQueue' in window)) { resolve(); return; }
+      window.launchQueue.setConsumer(params => {
+        launchHandles = [...(params.files ?? [])];
+        resolve();
+        if (instance) Promise.all(launchHandles.map(h => h.getFile())).then(files => instance.open?.(files));
+      });
+      setTimeout(resolve, 300);
+    });
+
+    // ---- Cross-origin isolation safety net (plan 5.4) ----
+    async function isolationReloadNeeded() {
+      if (self.crossOriginIsolated || !navigator.serviceWorker.controller) return false;
+      if (sessionStorage.getItem('gol-isolation-reload')) return false;  // tried once: run without threads
+      sessionStorage.setItem('gol-isolation-reload', '1');
+      await launchSeen;
+      if (launchHandles.length) await storeHandles(launchHandles).catch(() => {});
+      location.reload();
+      return true;
+    }
+
+    // Startup failures, localized with this document's release strings.
+    async function fail(key, params) {
+      root.dataset.state = 'failed';
+      const message = document.createElement('p');
+      message.className = 'startup-error';
+      try {
+        const {t} = await import(new URL(`releases/${DOCUMENT_RELEASE}/i18n.js`, base));
+        message.textContent = t(key, params);
+      } catch { message.textContent = params?.message ?? ''; }
+      if (!instance) root.replaceChildren(message);  // a later start may have succeeded meanwhile
+    }
+
+    function status(worker, repair = false) {
+      return new Promise((resolve, reject) => {
+        const channel = new MessageChannel();
+        const timer = setTimeout(() => { channel.port1.close(); reject(new Error('Offline verification timed out')); }, 20000);
+        channel.port1.onmessage = ({data}) => { clearTimeout(timer); channel.port1.close(); resolve(data); };
+        worker.postMessage({type: repair ? 'repair' : 'status'}, [channel.port2]);
+      });
+    }
+    async function refresh(force = false) {
+      requested = true;
+      forceRequested ||= force === true;
+      if (running) return;
+      running = true;
+      try {
+        while (requested) {
+          requested = false;
+          const verify = forceRequested; forceRequested = false;
+          const controller = navigator.serviceWorker.controller;
+          if (!controller) continue;
+          if (!instance && await isolationReloadNeeded()) return;
+          if (!verify && instance && controller === activeController && performance.now() - verifiedAt < 5 * 60 * 1000) continue;
+          let state = await status(controller);
+          if (!state.ready && navigator.onLine) state = await status(controller, true);
+          if (!state.ready || !/^[a-f0-9-]{36}$/.test(state.release)) continue;
+          if (navigator.serviceWorker.controller !== controller) { requested = true; continue; }
+          if (state.release === activeRelease) { activeController = controller; verifiedAt = performance.now(); continue; }
+          const app = await import(new URL(`releases/${state.release}/app.js`, base));
+          let restore = null;
+          if (instance) {
+            // Swap only when idle (plan 5.3); otherwise offer the update.
+            if (!swapForced && !instance.isIdle()) {
+              instance.notifyUpdate(() => { swapForced = true; refresh(true); });
+              activeController = controller; verifiedAt = performance.now();
+              continue;
+            }
+            swapForced = false;
+            restore = await instance.snapshot();
+            instance.dispose();
+            instance = null;
+          } else {
+            await launchSeen;
+            const stored = await takeHandles();
+            for (const handle of [...stored, ...launchHandles]) {
+              try { launchFiles.push(await handle.getFile()); } catch { /* permission lost */ }
+            }
+            launchHandles = [];
+          }
+          root.dataset.state = 'starting';
+          instance = await app.start(root, {restore, launchFiles: launchFiles.splice(0), release: state.release});
+          root.dataset.state = 'running';
+          activeRelease = state.release; activeController = controller; verifiedAt = performance.now();
+          root.dataset.release = activeRelease;
+        }
+      } catch (error) {
+        console.error('Game of Life startup:', error);
+        if (!instance && error?.code === 10) fail('app.noMemory');
+        else if (!instance) fail('app.failed', {message: String(error?.message ?? error)});
+      } finally { running = false; }
+    }
+    // A failed first installation (a dropped download) leaves no worker at
+    // all, and `ready` would never resolve: register again a few times, then
+    // explain.
+    let installAttempts = 0;
+    async function install() {
+      const reg = await navigator.serviceWorker.register(new URL('service-worker.js', base),
+        {scope: base.pathname, updateViaCache: 'none'});
+      const watch = () => {
+        const worker = reg.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state !== 'redundant' || reg.active || reg.waiting || instance) return;
+          if (++installAttempts > 3) { fail('app.installFailed'); return; }
+          setTimeout(() => install().catch(() => fail('app.installFailed')), 1500 * installAttempts);
+        });
+      };
+      reg.addEventListener('updatefound', watch);
+      watch();
+      registration = reg;
+      return reg;
+    }
+    function update(event) {
+      if (!document.hidden) {
+        registration?.update().catch(error => console.debug('Game of Life update:', error.message));
+        refresh(event?.type === 'online' || (event?.type === 'pageshow' && event.persisted));
+      }
+    }
+    if ('serviceWorker' in navigator && isSecureContext) {
+      navigator.serviceWorker.addEventListener('controllerchange', () => refresh(true));
+      navigator.serviceWorker.addEventListener('message', ({data}) => { if (data?.type === 'offline-ready') refresh(true); });
+      window.addEventListener('online', update);
+      window.addEventListener('pageshow', update);
+      document.addEventListener('visibilitychange', update);
+      setInterval(update, 5 * 60 * 1000);
+      try {
+        await install();
+        await navigator.serviceWorker.ready;
+        update();
+      } catch (error) { console.error('Game of Life offline installation:', error); }
+    } else fail('app.noServiceWorker');
+  </script>
+</body>
+</html>
