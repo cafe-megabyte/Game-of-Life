@@ -133,8 +133,9 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
   let disposed = false, exporting = false, dialogOpen = 0, latest = null, clipboardInfo = null;
   let bounds = null, boundsTimer = 0, wasRunning = false;
   let catalogPanel = null;  // the open catalog panel (plan 8)
-  // Megacells (plan 7): whether they run, and whether a switch is under way.
-  let megaActive = false, megaBusy = false, restoringMega = false;
+  // Megacells (plan 7): whether they run, whether a switch or a restore is
+  // under way, and the scale of the cells (how often megafied) the view is for.
+  let megaActive = false, megaBusy = false, restoring = false, viewScale = 0;
 
   function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* private mode */ } }
 
@@ -227,7 +228,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
 
   function renderState(s) {
     latest = s;
-    if (!!s.mega !== megaActive && !megaBusy) megaChanged(!!s.mega);
+    if ((!!s.mega !== megaActive || s.scale !== viewScale) && !megaBusy) megaChanged(s);
     interaction?.setGrid(s.grid);
     const m = s.mega;
     // With megacells the HUD shows the meta pattern; the megafied universe gets a line of its own.
@@ -380,42 +381,31 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
     settings.speed = Math.max(0, Math.min(on ? MEGA_MAX_SPEED : MAX_SPEED, value)); saveSettings();
     engine.call('setSpeed', [settings.speed]).catch(() => {});
   }
-  // Megacells came or went without the command (undo, redo, load, restore).
-  function megaChanged(on) {
-    megaActive = on;
+  // Follows the engine when megacells came or went or the scale of the cells
+  // changed (a command, undo, redo, load, restore). View and speed follow the
+  // scale: dissolved megacells keep theirs. A restored view already fits.
+  function megaChanged(s) {
+    megaActive = !!s.mega;
     interaction.selection = null;
-    if (restoringMega) { restoringMega = false; return; }
-    megaMapView(on);
-    megaSpeedShift(on);
+    if (restoring) viewScale = s.scale;
+    for (; viewScale < s.scale; ++viewScale) { megaMapView(true); megaSpeedShift(true); }
+    for (; viewScale > s.scale; --viewScale) { megaMapView(false); megaSpeedShift(false); }
+    if (megaActive && settings.speed > MEGA_MAX_SPEED) setSpeed(MEGA_MAX_SPEED);
   }
-  async function megacellsOn() {
+  async function switchMegacells(method, message) {
+    if (megaBusy) return;
     megaBusy = true;
     try {
       const wasRunning = !!latest?.running;
-      if (!await run(() => engine.call('megaOn'))) return;
-      megaActive = true;
-      interaction.selection = null;
-      megaMapView(true);
-      megaSpeedShift(true);
-      toast(t('megacell.active'));
-      if (wasRunning) engine.call('play').catch(() => {});
-    } finally { megaBusy = false; }
-  }
-  async function megacellsOff() {
-    megaBusy = true;
-    try {
-      const wasRunning = !!latest?.running;
-      if (!await run(() => engine.call('megaOff'))) return;
-      megaActive = false;
-      megaMapView(false);
-      megaSpeedShift(false);
-      toast(t('megacell.off'));
+      const s = await run(() => engine.call(method));
+      if (!s) return;
+      megaChanged(s);
+      toast(t(message));
       if (wasRunning) engine.call('play').catch(() => {});
     } finally { megaBusy = false; }
   }
   function toggleMegacells() {
-    if (megaBusy) return undefined;
-    return megaActive ? megacellsOff() : megacellsOn();
+    return megaActive ? switchMegacells('megaOff', 'megacell.off') : switchMegacells('megaOn', 'megacell.active');
   }
   async function copySelection(cut = false) {
     const s = interaction.selection;
@@ -754,7 +744,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
     try {
       const snap = await engine.call('snapshot');
       await opfsWrite('autosave.mc', snap.mc);
-      await opfsWrite('autosave.json', new TextEncoder().encode(JSON.stringify({generation: String(snap.generation), mega: snap.mega, view: plainView()})));
+      await opfsWrite('autosave.json', new TextEncoder().encode(JSON.stringify({generation: String(snap.generation), mega: snap.mega, region: snap.region, scale: snap.scale, view: plainView()})));
     } catch { /* storage unavailable or full */ }
     finally { autosaving = false; }
   }
@@ -763,15 +753,19 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
   disposers.push(() => clearInterval(autosaveTimer));
   listen(document, 'visibilitychange', () => { if (document.hidden) autosave(); });
 
-  // A snapshot with megacells holds the meta pattern and its rule; the view
-  // is already the megafied one.
+  // A snapshot with megacells holds the meta pattern, its rule and the block
+  // around it (missing in older ones, like the scale); the view is already
+  // the megafied one.
   async function restoreState(state) {
-    await engine.call('load', [state.mc, 'mc']);
-    if (state.mega) await engine.call('setRule', [state.mega]);
-    await engine.call('setGeneration', [BigInt(state.generation)]);
-    if (!state.mega) return;
-    restoringMega = true;
-    try { await engine.call('megaOn', [{fresh: true}]); } catch (error) { restoringMega = false; throw error; }
+    const scale = state.scale ?? (state.mega ? 1 : 0);
+    restoring = true;
+    try {
+      await engine.call('load', [state.mc, 'mc']);
+      if (state.mega) await engine.call('setRule', [state.mega]);
+      await engine.call('setGeneration', [BigInt(state.generation), state.mega ? scale - 1 : scale]);
+      if (state.mega) await engine.call('megaOn', [{fresh: true, region: state.region ?? null}]);
+      megaChanged(await engine.call('state'));
+    } finally { restoring = false; }
   }
 
   // ---- Commands (plan 9.1): one registry for keys, palette and menus ----
@@ -824,7 +818,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
       // Also when the universe was empty already; not after an error.
       if (!await run(async () => { await engine.call('clear'); return true; })) return;
       // A fresh start: megacells off, and the view back to the origin, unrotated, at the default zoom.
-      if (megaActive) { megaActive = false; megaSpeedShift(false); }
+      megaChanged(await engine.call('state'));
       const {ax, ay, dx, dy, zoom, angle} = createView();
       Object.assign(view, {ax, ay, dx, dy, zoom, angle});
       viewChanged();
@@ -835,6 +829,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
     {id: 'topology', key: 'cmd.topology', run: topologyDialog},
     {id: 'soup', key: 'cmd.soup', run: soupDialog},
     {id: 'megacells', key: 'cmd.megacells', shortcut: 'M', checked: () => megaActive, run: toggleMegacells},
+    {id: 'dissolve', key: 'cmd.dissolve', enabled: () => megaActive, run: () => switchMegacells('megaDissolve', 'megacell.dissolved')},
     {id: 'catalog', key: 'cmd.catalog', shortcut: 'P', checked: () => !!catalogPanel, run: toggleCatalog},
     ...['system', 'light', 'dark'].map(theme => ({id: `theme-${theme}`, key: `cmd.theme.${theme}`, checked: () => settings.theme === theme,
       run: () => { settings.theme = theme; saveSettings(); applyTheme(); }})),
@@ -938,7 +933,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
         ? [item('stepBack'), item('redo'), item('fit'), item('open'), item('save'), item('palette'), 'sep'] : [];
       openMenu(host, r.left - H.left, r.bottom - H.top + 6, [...compact, item('soup'), item('rule'), item('topology'), item('goto'), item('clearAll'), 'sep',
         item('analyze'), item('graph'), item('follow'), 'sep', item('theme-system'), item('theme-light'), item('theme-dark'), 'sep', item('grid'), item('rotateView'), item('resetRotation'), item('fullscreen'), 'sep',
-        item('exportPng'), item('exportVideo'), item('share'), item('catalog'), item('megacells'), 'sep', item('about')]);
+        item('exportPng'), item('exportVideo'), item('share'), item('catalog'), item('megacells'), item('dissolve'), 'sep', item('about')]);
       const observer = new MutationObserver(() => { if (!host.querySelector('.menu')) { --dialogOpen; observer.disconnect(); } });
       observer.observe(host, {childList: true});
       return;
@@ -1054,7 +1049,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
     if (mc && meta) {
       try {
         const m = JSON.parse(new TextDecoder().decode(meta));
-        await restoreState({mc, generation: m.generation, mega: m.mega ?? null});
+        await restoreState({mc, generation: m.generation, mega: m.mega ?? null, region: m.region ?? null, scale: m.scale});
         if (m.view) { Object.assign(view, m.view, {ax: BigInt(m.view.ax), ay: BigInt(m.view.ay)}); measure(); }
         loaded = true;
       } catch { /* a damaged autosave is ignored */ }
@@ -1076,7 +1071,7 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
     async snapshot() {
       await engine.call('pause');
       const snap = await engine.call('snapshot');
-      return {mc: snap.mc, generation: String(snap.generation), mega: snap.mega, view: plainView()};
+      return {mc: snap.mc, generation: String(snap.generation), mega: snap.mega, region: snap.region, scale: snap.scale, view: plainView()};
     },
     // Files from launchQueue while the app is running.
     async open(files) { for (const file of files) await loadPattern(file); },

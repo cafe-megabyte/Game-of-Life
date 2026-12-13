@@ -76,6 +76,7 @@ export const STRINGS = {
     'topology.invalid': 'Width and height must be whole numbers from 1 to 4096.',
     'cmd.soup': 'Random soup…',
     'cmd.megacells': 'Megacells',
+    'cmd.dissolve': 'Dissolve megacells into cells',
     'cmd.catalog': 'Pattern catalog',
     'cmd.theme.system': 'Theme: like the system',
     'cmd.theme.light': 'Theme: light',
@@ -204,6 +205,7 @@ export const STRINGS = {
     'undo.load': 'open file',
     'undo.soup': 'random soup',
     'undo.megacells': 'megacells',
+    'undo.dissolve': 'dissolve megacells',
     'undo.line': 'line',
     'undo.rect': 'rectangle',
 
@@ -272,8 +274,9 @@ export const STRINGS = {
 
     'megacell.active': 'Megacells active',
     'megacell.off': 'Megacells off',
+    'megacell.dissolved': 'Megacells dissolved: every cell can be edited now',
     'megacell.hud': '{generation} gen. · {cells} cells',
-    'megacell.locked': 'Megacells cannot be edited. Turn them off first.',
+    'megacell.locked': 'Megacells cannot be edited. Turn them off or dissolve them into cells first.',
     'megacell.rule': 'Megacells need the infinite plane. Turn off the torus or bounded grid first.',
 
     'analysis.oscillator': 'Oscillator with period {period}',
@@ -363,6 +366,7 @@ export const STRINGS = {
     'topology.invalid': 'Breite und Höhe müssen ganze Zahlen von 1 bis 4096 sein.',
     'cmd.soup': 'Zufallssuppe…',
     'cmd.megacells': 'Megazellen',
+    'cmd.dissolve': 'Megazellen in Zellen auflösen',
     'cmd.catalog': 'Musterkatalog',
     'cmd.theme.system': 'Design: wie System',
     'cmd.theme.light': 'Design: hell',
@@ -491,6 +495,7 @@ export const STRINGS = {
     'undo.load': 'Datei öffnen',
     'undo.soup': 'Zufallssuppe',
     'undo.megacells': 'Megazellen',
+    'undo.dissolve': 'Megazellen auflösen',
     'undo.line': 'Linie',
     'undo.rect': 'Rechteck',
 
@@ -559,8 +564,9 @@ export const STRINGS = {
 
     'megacell.active': 'Megazellen aktiv',
     'megacell.off': 'Megazellen aus',
+    'megacell.dissolved': 'Megazellen aufgelöst: Jetzt lässt sich jede Zelle bearbeiten',
     'megacell.hud': '{generation} Gen. · {cells} Zellen',
-    'megacell.locked': 'Megazellen lassen sich nicht bearbeiten. Bitte zuerst ausschalten.',
+    'megacell.locked': 'Megazellen lassen sich nicht bearbeiten. Bitte zuerst ausschalten oder in Zellen auflösen.',
     'megacell.rule': 'Megazellen brauchen die unendliche Ebene. Bitte zuerst Torus bzw. begrenztes Feld ausschalten.',
 
     'analysis.oscillator': 'Oszillator mit Periode {period}',

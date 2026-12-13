@@ -58,7 +58,9 @@ anything (the XCC linker source is vendored, see `vendor/SOURCE_ARCHIVES.md`).
   view rescales by 2^15) and the speed rises by 2^24, so the megacells react
   as fast as the cells did; zoom in to see the circuitry. `M` again turns the
   meta pattern back into cells and the speed back down. While megacells run,
-  editing and the rule are locked.
+  editing and the rule are locked. "Dissolve megacells into cells" in the menu
+  keeps the machines as plain, editable cells under B3/S23; nothing extends
+  the block of megacells from then on.
 - **Files:** RLE, Macrocell, Life 1.05/1.06, plaintext; PNG exports embed the
   pattern and can be opened again. Installed as an app, the PWA registers as
   a handler for these file types.

@@ -38,11 +38,14 @@ export function createHistory(engine) {
 
   // A run since G0 becomes an undo entry; the segment start's handle moves
   // into it (handle 0 is never held).
-  function takeRun() {
-    if (!segment || current() === segment.start.gen) return null;
-    const entry = {label: 'run', run: true, before: segment.start, after: {handle: engine.hold(), gen: current()}};
+  function runEntry(after) {
+    const entry = {label: 'run', run: true, before: segment.start, after};
     segment.start = {handle: 0, gen: entry.before.gen};
     return entry;
+  }
+  function takeRun() {
+    if (!segment || current() === segment.start.gen) return null;
+    return runEntry({handle: engine.hold(), gen: current()});
   }
 
   // Thinning keeps the start of the segment dense enough and halves the
@@ -101,10 +104,15 @@ export function createHistory(engine) {
     // the edit itself; the edit starts a new segment and cuts the future.
     edit(label, apply) {
       if (!segment) startSegment();
+      // The run ends before the edit, so its end is held before it too.
       const before = {handle: engine.hold(), gen: current()};
-      if (apply() === false) { engine.drop(before.handle); return false; }
-      const run = takeRun();
-      if (run) undo.push(run);
+      const runEnd = before.gen === segment.start.gen ? null : {handle: engine.hold(), gen: before.gen};
+      if (apply() === false) {
+        engine.drop(before.handle);
+        if (runEnd) engine.drop(runEnd.handle);
+        return false;
+      }
+      if (runEnd) undo.push(runEntry(runEnd));
       undo.push({label, before, after: {handle: engine.hold(), gen: current()}});
       while (undo.length > UNDO_LIMIT) release(undo.shift());
       for (const e of redo.splice(0)) release(e);

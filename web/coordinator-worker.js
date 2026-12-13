@@ -3,6 +3,7 @@
 // itself when compute workers exist. Without cross-origin isolation it runs
 // the single-threaded SIMD module and computes inline (plan 5.1 fallback).
 import {createHistory} from './history.js';
+import {megaRegion} from './mega-region.js';
 
 const BASE = new URL('./', import.meta.url);
 // LOCKED (16) is the app's own: an action that megacells do not allow.
@@ -176,8 +177,8 @@ async function advance(distance) {
 
 // Each held state remembers its rule, so undoing a rule change (including a
 // torus or bounded grid, which is part of the rule) restores the rule too,
-// and whether megacells ran it: their meta rule and, when known, the meta
-// pattern of its megatick.
+// and whether megacells ran it: their meta rule and block and, when known,
+// the meta pattern of its megatick; and the scale of its cells.
 const heldInfo = new Map();
 const currentRule = () => readText(ex.get_rule());
 const history = createHistory({
@@ -185,7 +186,7 @@ const history = createHistory({
     const h = ex.root_hold();
     if (!h) return h;
     const known = mega && megaMeta && megaMeta.gen === boundaryOf(ex.generation());
-    heldInfo.set(h, {rule: currentRule(), mega: mega?.rule ?? null,
+    heldInfo.set(h, {rule: currentRule(), mega, scale,
       meta: known ? {handle: ex.root_dup(megaMeta.handle), gen: megaMeta.gen} : null});
     return h;
   },
@@ -200,12 +201,19 @@ const history = createHistory({
     check(ex.root_restore(handle, BigInt(gen)));
     const info = heldInfo.get(handle);
     if (info && info.rule !== currentRule()) check(ex.set_rule(writeText(info.rule)));
-    if (info) mega = info.mega ? {rule: info.mega} : null;
+    if (info) ({mega, scale} = info);
     dropMeta();
     if (mega && info?.meta) setMeta(ex.root_dup(info.meta.handle), info.meta.gen);
   },
   generation: () => ex.generation(),
 });
+
+// Back to a keyframe of the current segment, to step forward from: the rule
+// is the same throughout a segment, the block of megacells is not.
+function restoreKey(key) {
+  check(ex.root_restore(key.handle, key.gen));
+  mega = heldInfo.get(key.handle).mega;
+}
 
 // ---- Megacells (plan 7) ---------------------------------------------------------------------
 //
@@ -214,12 +222,18 @@ const history = createHistory({
 // for cell (i, j) of the meta pattern; a megatick is 2^24 generations, and
 // the megafied generation is the meta generation times 2^24. Steps never
 // cross a megatick boundary. At each boundary the meta states are read and
-// the universe is built afresh from the template with a margin of two OFF
-// megacells, so the margin grows with the pattern and every boundary state
-// is a function of the meta pattern alone (history stays consistent).
+// the universe is built afresh from the template as a block of megacells
+// around the pattern (mega-region.js). The block depends on the previous one,
+// so that it stands still around an oscillator; `mega.region` is therefore
+// part of the state: every boundary state is a function of the meta pattern
+// and the block before it, and held states and snapshots keep the block
+// (history stays consistent).
 
-const TICK = 1n << 24n, MEGA_MARGIN = 2n, MEGA_MAX_K = 24;
-let mega = null;       // {rule} while megacells are on
+const TICK = 1n << 24n, MEGA_MAX_K = 24;
+let mega = null;       // {rule, region} while megacells are on; replaced, never modified (held states share it)
+// How often the universe's cells were megafied: dissolving keeps it, as the
+// cells stay. The app's view and speed follow it, not `mega`.
+let scale = 0;
 let megaMeta = null;   // {handle, gen}: the meta pattern at the last boundary
 let megaShown = null;  // {handle, gen}: the next one, as the diamonds show it late in the megatick from `gen`
 
@@ -264,14 +278,12 @@ async function loadMegaFile(name, take) {
   try { withMemory(() => take(handle)); } finally { ex.root_drop(handle); }
 }
 
-// Megafies the held meta pattern under `rule`, with the margin.
-function megaBuild(metaHandle, rule) {
-  let region = [-MEGA_MARGIN, -MEGA_MARGIN, MEGA_MARGIN, MEGA_MARGIN];
-  if (ex.root_bounds(metaHandle)) {
-    const r = readRect();
-    region = [r.x0 - MEGA_MARGIN, r.y0 - MEGA_MARGIN, r.x1 + MEGA_MARGIN, r.y1 + MEGA_MARGIN];
-  }
+// Megafies the held meta pattern under `rule`; `previous` is the block of the
+// last build, if any. Returns the new `mega` state.
+function megaBuild(metaHandle, rule, previous = null) {
+  const region = megaRegion(ex.root_bounds(metaHandle) ? readRect() : null, previous);
   withMemory(() => ex.mega_build_universe(metaHandle, writeText(rule), ...region));
+  return {rule, region};
 }
 
 function megaRead() {
@@ -287,7 +299,7 @@ function megaRead() {
 function megaBoundary() {
   const meta = megaRead();
   setMeta(meta, ex.generation());
-  megaBuild(meta, mega.rule);
+  mega = megaBuild(meta, mega.rule, mega.region);
 }
 
 // Advances by `distance` generations in aligned powers of two that stop at
@@ -317,12 +329,13 @@ async function refreshMeta() {
   if (g === b) { setMeta(megaRead(), g); return; }
   const key = history.nearest(b);
   if (!key) return;
-  const here = ex.root_hold();
+  const here = ex.root_hold(), megaHere = mega;
   try {
-    check(ex.root_restore(key.handle, key.gen));
+    restoreKey(key);
     await megaAdvance(b - key.gen);
     if (!megaMeta) setMeta(megaRead(), b);
   } finally {
+    mega = megaHere;
     check(ex.root_restore(here, g));
     ex.root_drop(here);
   }
@@ -331,6 +344,7 @@ async function refreshMeta() {
 // Leaves megacells without an undo step of its own (load, soup and clear
 // replace the universe): the meta rule becomes the rule again.
 function leaveMega() {
+  scale = 0;
   if (!mega) return;
   check(ex.set_rule(writeText(mega.rule)));
   mega = null;
@@ -423,6 +437,7 @@ function state() {
     rule: mega ? mega.rule : readText(ex.get_rule()),
     mega: mega ? {tick: ex.generation() / TICK, phase: Number(ex.generation() % TICK) / Number(TICK),
       population: megaMeta ? ex.root_population(megaMeta.handle) : null} : null,
+    scale,
     memory: ex.memory_in_use() / ex.memory_capacity(),
     canUndo: !!history.canUndo, canRedo: history.canRedo,
     g0: history.g0, historyEnd: history.end,
@@ -537,7 +552,8 @@ function onRenderMessage({data}) {
 // ---- Editing ----------------------------------------------------------------------------
 
 // Every edit pauses the simulation first (plan 3). Megacells allow no
-// edits: they would break the circuitry. Load, soup and clear replace the
+// edits: the next rebuild would drop them, or they would break the
+// circuitry (dissolving them first gives plain cells). Load, soup and clear replace the
 // universe and leave megacells instead.
 function edit(label, apply, replaces = false) {
   setRunning(false);
@@ -629,7 +645,7 @@ async function loadBytes(bytes, format = 'auto') {
     }
     const comment = readText(ex.file_load_comment());
     const detected = Object.keys(FORMATS).find(key => FORMATS[key] === ex.file_load_format()) ?? 'rle';
-    const commit = () => { check(ex.file_load_commit()); mega = null; dropMeta(); return true; };
+    const commit = () => { check(ex.file_load_commit()); mega = null; scale = 0; dropMeta(); return true; };
     // Loading a file is an undoable edit; it starts a fresh run segment.
     history.edit('load', commit);
     universeChanged();
@@ -683,7 +699,7 @@ const api = {
       if (target < now) {
         const key = history.nearest(target);
         if (!key) throw new EngineError(ERROR.ARGUMENT, 'before-segment');
-        check(ex.root_restore(key.handle, key.gen));
+        restoreKey(key);
       }
       await advance(target - ex.generation());
       await refreshMeta();
@@ -738,9 +754,9 @@ const api = {
       pumpExtraction();
     }
   },
-  // After a hot swap or an autosave restore: the saved generation, a fresh history.
-  setGeneration(g) {
-    return exclusive(() => { ex.set_generation(BigInt(g)); history.reset(); universeChanged(); return true; });
+  // After a hot swap or an autosave restore: the saved generation and scale, a fresh history.
+  setGeneration(g, savedScale = 0) {
+    return exclusive(() => { ex.set_generation(BigInt(g)); scale = savedScale; history.reset(); universeChanged(); return true; });
   },
   // Oscillator and spaceship detection (plan 9.5): each generation is
   // re-anchored at its bounding box before it is compared with the start.
@@ -748,7 +764,7 @@ const api = {
   analyze(limit = 4096) {
     setRunning(false);
     return exclusive(async () => {
-      const start = ex.root_hold(), generation = ex.generation();
+      const start = ex.root_hold(), generation = ex.generation(), megaHere = mega;
       try {
         const first = signature();
         if (!first) return {kind: 'empty'};
@@ -765,6 +781,7 @@ const api = {
         }
         return {kind: 'none', limit};
       } finally {
+        mega = megaHere;
         check(ex.root_restore(start, generation));
         ex.root_drop(start);
         universeChanged();
@@ -839,8 +856,9 @@ const api = {
 
   // ---- Megacells (plan 7) ----
   // Turns the universe into megacells running it. `fresh` (after a restore)
-  // starts a new history instead of recording an undo step.
-  async megaOn({fresh = false} = {}) {
+  // starts a new history instead of recording an undo step; `region` is the
+  // snapshot's block.
+  async megaOn({fresh = false, region = null} = {}) {
     setRunning(false);
     const done = await exclusive(async () => {
       if (mega) return false;
@@ -854,10 +872,11 @@ const api = {
       try {
         history.edit('megacells', () => {
           try {
-            megaBuild(meta, rule);
+            const built = megaBuild(meta, rule, region?.map(BigInt));
             check(ex.set_rule(writeText('B3/S23')));
             ex.set_generation(g * TICK);
-            mega = {rule};
+            mega = built;
+            ++scale;
             setMeta(meta, g * TICK);
             kept = true;
             return true;
@@ -869,7 +888,7 @@ const api = {
       return true;
     });
     universeChanged();
-    return done;
+    return done && state();
   },
   // Back to plain cells: the meta pattern of the current megatick, at the
   // meta generation.
@@ -884,13 +903,23 @@ const api = {
         check(ex.root_restore(handle, gen / TICK));
         check(ex.set_rule(writeText(rule)));
         mega = null;
+        --scale;
         dropMeta();
         return true;
       });
       return true;
     });
     universeChanged();
-    return done;
+    return done && state();
+  },
+  // Leaves megacells but keeps the universe as it is, at any point of a
+  // megatick: its cells become plain cells under B3/S23, free to edit, and
+  // nothing rebuilds them any more.
+  async megaDissolve() {
+    setRunning(false);
+    const done = await exclusive(() => mega ? history.edit('dissolve', () => { mega = null; dropMeta(); return true; }) : false);
+    universeChanged();
+    return done && state();
   },
   load(bytes, format) { return loadBytes(bytes, format); },
   save(format) { return saveBytes(format); },
@@ -902,8 +931,8 @@ const api = {
     return {workers, gcs: ex.gc_count(), inUse: ex.memory_in_use(), capacity: ex.memory_capacity()};
   },
   // Serializes the state for a hot swap or autosave (plan 5.3, 9.2).
-  // With megacells: the meta pattern of the current megatick and its rule
-  // (the restore megafies it again).
+  // With megacells: the meta pattern of the current megatick, its rule and its
+  // block as strings (the restore megafies it again).
   async snapshot() {
     if (mega) {
       await exclusive(async () => {
@@ -911,9 +940,9 @@ const api = {
         if (!megaMeta) await megaAdvance(TICK - ex.generation() % TICK);
       });
       const {handle, gen} = megaMeta;
-      return {mc: await saveBytes('mc', handle), generation: gen / TICK, mega: mega.rule};
+      return {mc: await saveBytes('mc', handle), generation: gen / TICK, mega: mega.rule, region: mega.region.map(String), scale};
     }
-    return {mc: await saveBytes('mc'), generation: ex.generation(), mega: null};
+    return {mc: await saveBytes('mc'), generation: ex.generation(), mega: null, scale};
   },
   shutdown() {
     setRunning(false);

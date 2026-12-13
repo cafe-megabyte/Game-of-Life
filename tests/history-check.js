@@ -98,5 +98,21 @@ function mockEngine() {
   assert(e.held.size === 1, 'reset releases everything');
 }
 
+// The run before an edit ends without the edit: redo goes there first.
+{
+  const e = mockEngine(), h = createHistory(e);
+  h.reset();
+  e.state = 5; e.gen = 5n;                       // a run
+  h.edit('draw', () => { e.state = 100; });
+  h.undo(); h.undo();
+  assert(e.state === 0 && e.gen === 0n, 'back to the start');
+  assert(h.redo() === 'run' && e.state === 5 && e.gen === 5n, `redo of the run gives ${e.state}`);
+  assert(h.redo() === 'draw' && e.state === 100, `redo of the edit gives ${e.state}`);
+  // An edit that changes nothing leaves the run and no extra handles.
+  e.gen = 9n;
+  const held = e.held.size;
+  assert(h.edit('draw', () => false) === false && e.held.size === held && h.undoLabel() === 'run', 'edit without a change');
+}
+
 report('history-check: OK');
 var testDone = true;

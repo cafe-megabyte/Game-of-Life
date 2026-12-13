@@ -93,9 +93,16 @@ Status, design details that are not obvious from the code, deviations from
   keeps its orientation, and switching only rescales the view.
 - **Megacells, rebuilt at every megatick:** instead of growing the margin only
   when needed, the coordinator reads the meta states at every boundary and
-  builds the universe afresh from the template (margin 2). Every boundary
-  state is then a function of the meta pattern alone, so history, rewind and
-  autosave stay consistent; it costs about 1 ms per tick and was even faster
+  builds the universe afresh from the template, as a block with a margin of
+  at least 2. The block first followed the bounding box exactly, so around a
+  blinker it flipped between 5 × 7 and 7 × 5 megacells at every megatick,
+  which looked confusing. Now a side moves out at once but moves in only when
+  more than 16 megacells beyond the margin are unused (`web/mega-region.js`):
+  it stands still around oscillators (measured over 1,803 small oscillators of
+  the archive: no side of the bounding box moves by more than 10 cells) and
+  follows a spaceship with a bounded trail. A boundary state is a function of
+  the meta pattern and the block before it, so held states, autosave and hot
+  swap keep the block, and history and rewind stay consistent; a rebuild costs about 1 ms per tick and was even faster
   natively than letting the circuitry run on (the hash-consed tiles repeat).
   The rebuild applies the display deltas (see "Megacells (plan 7)"), so it
   is the evolved boundary state outside the lookup table's eater boxes, and
@@ -206,8 +213,20 @@ Status, design details that are not obvious from the code, deviations from
   (A first version coupled the speed to the zoom and animated the switch.)
 - **History:** each held state also keeps the meta pattern of its megatick,
   so undo and redo into megacells show the meta pattern at once.
-- **Autosave and hot swap** store the meta pattern of the current megatick
-  and the meta rule; the restore megafies it again (history starts fresh).
+- **Autosave and hot swap** store the meta pattern of the current megatick,
+  the meta rule and the block of megacells; the restore megafies it again
+  (history starts fresh).
+- **Dissolving** ends megacell mode but keeps the universe, at any point of a
+  megatick: the same cells under B3/S23, editable, at the same generation. No
+  rebuild follows, so the block no longer grows. Checked natively without
+  rebuilds: a meta blinker stays right over 8 megaticks; a meta glider meets
+  the edge of its 7 × 7 block after 8 and ends as a block. The coordinator
+  counts how often the cells were megafied (`scale`; held states, autosave and
+  hot swap keep it); the app's view and speed follow this count, so they stay
+  on dissolving and are right in any undo order. Megafying dissolved
+  megacells again works in principle: building the second level of a blinker
+  (7.8 million live cells) took 7.7 s natively and also worked in the
+  Chromium pane; running it is not tested.
 - **Measured:** natively (one thread) the Gosper glider gun as megacells runs
   at about 0.38 s per megatick, a chaotic 24 × 24 soup (114 cells) at about
   2.2 s; in the Chromium pane (4 threads) a meta LWSS
@@ -288,6 +307,15 @@ deactivation with the zoom animation, the meta display, a meta LWSS and a
 meta Gosper glider gun running (region growth), undo and redo across
 activation and deactivation, the edit lock, the autosave restore with
 megacells active.
+
+Megacells (13 December 2026), in the Chromium pane (one thread, started
+without the service worker shell, which the pane refused to register): the
+block stands still around a blinker, also after rewind; dissolving in the
+middle of a megatick, drawing afterwards, undo and redo across all of it,
+"Clear", and the real autosave restore with active and dissolved megacells.
+The undo chain showed an older bug, now fixed and covered by
+`tests/history-check.js`: redoing a run that an edit had ended gave the state
+after that edit.
 
 Catalog (9 December 2026): in the Chromium pane, search, filters, thumbnails,
 detail view, "Open" (fitted beside the panel), "Insert" as a stamp, lexicon

@@ -111,7 +111,7 @@ int main(int argc, const char **argv) {
         }
         for (NSString *name in @[@"index.html", @"app.js", @"i18n.js", @"view.js", @"history.js", @"style.css",
             @"coordinator-worker.js", @"compute-worker.js", @"render-worker.js", @"engine-client.js",
-            @"interaction.js", @"ui.js", @"files.js", @"engine-simd.wasm", @"engine-simd-threads.wasm",
+            @"mega-region.js", @"interaction.js", @"ui.js", @"files.js", @"engine-simd.wasm", @"engine-simd-threads.wasm",
             @"XCC-LICENSE.txt", @"LICENSE.txt", @"GFDL-1.2.txt", @"megacell.rle", @"megacell-display.rle",
             @"site.webmanifest", @"favicon.ico", @"favicon-16.png", @"favicon-32.png", @"favicon-48.png",
             @"apple-touch-icon-152.png", @"apple-touch-icon-167.png", @"apple-touch-icon.png",
