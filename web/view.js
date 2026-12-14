@@ -13,6 +13,12 @@
 export const MIN_ZOOM = -62;
 export const MAX_ZOOM = 6;  // 64 px per cell
 
+export const GRID_FULL = 12;  // device px per cell from which the grid lines show fully
+
+// The zoom of a cleared universe: 8 px per cell, or more where the display
+// needs it to show the grid lines fully (12 px without a Retina display).
+export function defaultZoom(dpr) { return Math.max(3, Math.log2(GRID_FULL / dpr)); }
+
 export function createView() {
   return {ax: 0n, ay: 0n, dx: 0, dy: 0, zoom: 3, angle: 0, width: 1, height: 1, dpr: 1};
 }

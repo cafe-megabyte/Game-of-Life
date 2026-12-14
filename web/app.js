@@ -5,7 +5,7 @@
 // render worker owns the canvas and the GPU. This module is UI only and
 // never blocks.
 import {t, translate, formatInteger, formatNumber, formatPercent, formatCompact, formatDuration, errorText} from './i18n.js';
-import {createView, fit, pan, rotateAt, zoomAt, rebase, screenToCell, cellToScreen, extractionRequest, MAX_ZOOM} from './view.js';
+import {createView, fit, pan, rotateAt, zoomAt, rebase, screenToCell, cellToScreen, extractionRequest, MAX_ZOOM, defaultZoom} from './view.js';
 import {createEngineClient} from './engine-client.js';
 import {createInteraction} from './interaction.js';
 import {createToasts, openDialog, openPalette, openMenu} from './ui.js';
@@ -817,10 +817,11 @@ async function startApp(root, {restore = null, launchFiles = [], release = ''} =
       if (!await dialog({titleKey: 'clear.title', body, okKey: 'clear.ok'})) return;
       // Also when the universe was empty already; not after an error.
       if (!await run(async () => { await engine.call('clear'); return true; })) return;
-      // A fresh start: megacells off, and the view back to the origin, unrotated, at the default zoom.
+      // A fresh start: megacells off, and the view back to the origin, unrotated,
+      // at a zoom that shows the grid lines.
       megaChanged(await engine.call('state'));
-      const {ax, ay, dx, dy, zoom, angle} = createView();
-      Object.assign(view, {ax, ay, dx, dy, zoom, angle});
+      const {ax, ay, dx, dy, angle} = createView();
+      Object.assign(view, {ax, ay, dx, dy, zoom: defaultZoom(view.dpr), angle});
       viewChanged();
     }},
     {id: 'open', key: 'cmd.open', shortcut: `${MOD}O`, run: openFiles},

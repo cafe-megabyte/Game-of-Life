@@ -2,7 +2,7 @@
 // GPUDevice (WebGPU, falling back to WebGL2). The shader scales and rotates
 // the last extracted samples right away, while a new extraction for the
 // current view catches up asynchronously (Mandelbrot's preview principle).
-import {extractionRequest, covers, cloneView} from './view.js';
+import {extractionRequest, covers, cloneView, GRID_FULL} from './view.js';
 
 let canvas, port, memory = null, viewCapacity = 1 << 20, maxTexture = 8192;
 let view = null, palette = null, rect = null, metaRect = null, revision = 0, rectRevision = -1;
@@ -51,9 +51,10 @@ struct U {
     color = mix(color, metaColor, u.metaBlend);
   }
   if (u.gridAlpha > 0.0) {
-    let c = fract(q + u.frac);
-    let d = min(min(c.x, 1.0 - c.x), min(c.y, 1.0 - c.y)) * u.scale;
-    if (d < 0.5) { color = mix(color, u.grid, u.gridAlpha); }
+    // One pixel per line. 0.49, not 0.5: a line exactly between two pixels
+    // (whole pixels per cell) must hit one of them, whatever the rounding.
+    let c = fract(q + u.frac + 0.49 / u.scale) * u.scale;
+    if (min(c.x, c.y) < 1.0) { color = mix(color, u.grid, u.gridAlpha); }
   }
   return color;
 }`;
@@ -94,9 +95,8 @@ void main() {
     color = mix(color, metaColor, metaBlend);
   }
   if (gridAlpha > 0.0) {
-    vec2 c = fract(q + fracOffset);
-    float d = min(min(c.x, 1.0 - c.x), min(c.y, 1.0 - c.y)) * scale;
-    if (d < 0.5) color = mix(color, grid, gridAlpha);
+    vec2 c = fract(q + fracOffset + 0.49 / scale) * scale;  // as in the WGSL above
+    if (min(c.x, c.y) < 1.0) color = mix(color, grid, gridAlpha);
   }
   outColor = color;
 }`;
@@ -238,8 +238,8 @@ function uniforms() {
   } else { out[10] = 0; out[11] = 0; }
   out[8] = v.dx - Math.floor(v.dx); out[9] = v.dy - Math.floor(v.dy);
   out.set(palette.dead, 12); out.set(palette.alive, 16); out.set(palette.grid, 20);
-  // Grid lines fade in from 6 to 12 device pixels per cell.
-  out[24] = showGrid ? Math.max(0, Math.min(1, (scale - 6) / 6)) * palette.gridAlpha : 0;
+  // Grid lines fade in from half of GRID_FULL device pixels per cell.
+  out[24] = showGrid ? Math.max(0, Math.min(1, scale / (GRID_FULL / 2) - 1)) * palette.gridAlpha : 0;
   // Sparse samples far out stay visible: density starts at 45 % of the cell colour.
   out[25] = 0.45;
   // Megacells: the meta display fades in from 512 device px per megacell

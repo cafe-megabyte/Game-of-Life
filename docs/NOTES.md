@@ -120,7 +120,8 @@ Status, design details that are not obvious from the code, deviations from
   longer follows the zoom. With megacells the speed is capped at 2^30 per
   frame (64 megaticks), as every megatick is a rebuild.
 - **Clear resets the view:** the universe's origin at the centre, no
-  rotation, the default zoom; also when the universe was empty already.
+  rotation, a zoom that shows the grid lines (8 px per cell, 12 px without a
+  Retina display); also when the universe was empty already.
 - **Megacells lock edits** (drawing, paste, cut, fill, transform) and the
   rule: they would break the circuitry. Load, soup and clear replace the
   universe and leave megacell mode. Megacells need the infinite plane.
